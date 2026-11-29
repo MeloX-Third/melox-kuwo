@@ -1,0 +1,9 @@
+{
+  "id": "org.melox.kuwo",
+  "name": "酷我音乐",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "entry": "index.js",
+  "capabilities": ["search", "playback", "lyrics"],
+  "networkDomains": ["search.kuwo.cn", "antiserver.kuwo.cn", "m.kuwo.cn", "img1.kuwo.cn", "sycdn.kuwo.cn", "other.web.ra01.sycdn.kuwo.cn"]
+}
