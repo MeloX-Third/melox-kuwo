@@ -42,3 +42,15 @@ test('duration metadata rejects a short stream before trying another format', as
   assert.equal((await plugin.resolvePlayback(track, 'lossless', host)).format, 'aac');
   assert.equal((await plugin.resolvePlayback(track, 'standard', host)).type, 'unavailable');
 });
+
+test('search retains album identity and the best advertised bitrate', async () => {
+  const result = await plugin.search('test', 1, 5, mock(() => JSON.stringify({ TOTAL: '2', abslist: [
+    { MUSICRID: 'MUSIC_12', NAME: 'Song', ALBUM: 'Album', ALBUMID: '34', N_MINFO: 'bitrate:320,format:mp3;bitrate:1000,format:flac' },
+    { MUSICRID: 'MUSIC_56', NAME: 'Second', FORMAT: 'mp3', BITRATE: 320000 },
+  ] })));
+  assert.equal(result.items[0].album.id, '34');
+  assert.equal(result.items[0].bestQuality, 'lossless');
+  assert.equal(result.items[0].bestBitrate, 1000000);
+  assert.equal(result.items[1].bestQuality, 'high');
+  assert.equal(result.items[1].bestBitrate, 320000);
+});

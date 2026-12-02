@@ -50,10 +50,40 @@
     return parsePayload(response.body);
   }
 
+  function qualityHint(row) {
+    const ranks = { standard: 0, high: 1, lossless: 2 };
+    let best;
+    function consider(format, rawBitrate) {
+      const bitrate = Number(rawBitrate);
+      const valid = Number.isInteger(bitrate) && bitrate > 0 && bitrate <= 2147483647;
+      if (!format && !valid) return;
+      const bestBitrate = valid ? (bitrate < 10000 ? bitrate * 1000 : bitrate) : undefined;
+      const bestQuality = /flac|lossless/i.test(format) || bestBitrate >= 900000
+        ? 'lossless' : bestBitrate >= 256000 ? 'high' : 'standard';
+      if (!best || ranks[bestQuality] > ranks[best.bestQuality] ||
+          (bestQuality === best.bestQuality && (bestBitrate ?? 0) > (best.bestBitrate ?? 0))) {
+        best = { bestQuality, ...(bestBitrate ? { bestBitrate } : {}) };
+      }
+    }
+    const info = [row.N_MINFO, row.MINFO, row.n_minfo].map(text).find(Boolean) ?? '';
+    for (const entry of info.split(';')) {
+      const fields = Object.fromEntries(entry.split(',').flatMap(field => {
+        const colon = field.indexOf(':');
+        return colon > 0 ? [[field.slice(0, colon).trim().toLowerCase(), field.slice(colon + 1).trim()]] : [];
+      }));
+      if (fields.bitrate || fields.br || /flac|lossless/i.test(fields.format ?? '')) {
+        consider(fields.format ?? '', fields.bitrate || fields.br);
+      }
+    }
+    if (!best) consider(text(row.FORMAT), Number(row.BITRATE) > 0 ? row.BITRATE : row.bitrate);
+    return best;
+  }
+
   function mapTrack(row) {
     const id = songId(row?.DC_TARGETID) ?? songId(row?.MUSICRID);
     if (!id) return null;
     const album = text(row.ALBUM);
+    const albumId = songId(row.ALBUMID);
     const durationMs = Math.round(Number(row.DURATION) * 1000);
     const artists = text(row.ARTIST).split(/\s*[、/&,;；]\s*/).filter(Boolean).slice(0, 32);
     const artwork = text(row.web_albumpic_short);
@@ -61,7 +91,8 @@
       id,
       title: (text(row.NAME) || '未知歌曲').slice(0, 1024),
       artists: (artists.length ? artists : ['未知歌手']).map(name => ({ name: name.slice(0, 512) })),
-      ...(album ? { album: { name: album.slice(0, 1024) } } : {}),
+      ...(album ? { album: { name: album.slice(0, 1024), ...(albumId ? { id: albumId } : {}) } } : {}),
+      ...qualityHint(row),
       ...(durationMs > 0 && durationMs <= 86400000 ? { durationMs } : {}),
       ...(/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:jpg|png|webp)$/i.test(artwork) ? { artworkUrl: coverUrl(artwork) } : {}),
     };
