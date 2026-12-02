@@ -63,8 +63,13 @@
       artists: (artists.length ? artists : ['未知歌手']).map(name => ({ name: name.slice(0, 512) })),
       ...(album ? { album: { name: album.slice(0, 1024) } } : {}),
       ...(durationMs > 0 && durationMs <= 86400000 ? { durationMs } : {}),
-      ...(/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:jpg|png|webp)$/i.test(artwork) ? { artworkUrl: `https://img1.kuwo.cn/star/albumcover/${artwork}` } : {}),
+      ...(/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:jpg|png|webp)$/i.test(artwork) ? { artworkUrl: coverUrl(artwork) } : {}),
     };
+  }
+
+  function coverUrl(trackArtwork) {
+    const match = /^([0-9]{2,4})\/(.+)$/.exec(trackArtwork);
+    return `https://img1.kuwo.cn/star/albumcover/${match && Number(match[1]) < 300 ? `300/${match[2]}` : trackArtwork}`;
   }
 
   function mediaUrl(value) {
@@ -79,7 +84,7 @@
       if (!query.trim()) return { items: [], page, pageSize, total: 0, hasMore: false };
       const size = Math.min(pageSize, 50);
       const payload = await request(host, searchOrigin, '/r.s', {
-        ft: 'music', itemset: 'web_2013', client: 'kt', pn: page - 1,
+        ft: 'music', itemset: 'web_2013', client: 'kt', vipver: '1', pn: page - 1,
         rn: size, encoding: 'utf8', all: query.trim(), rformat: 'json',
       });
       const rows = Array.isArray(payload.abslist) ? payload.abslist : [];
@@ -91,14 +96,24 @@
     async resolvePlayback(track, quality, host) {
       const id = songId(track.id);
       if (!id || track.availability === 'unavailable') return { type: 'unavailable' };
+      const rejectedUrls = new Set();
       for (const format of quality === 'standard' ? ['mp3'] : ['mp3', 'aac']) {
         const payload = await request(host, musicOrigin, '/anti.s', {
           type: 'convert_url3', rid: `MUSIC_${id}`, format, response: 'url',
         });
         const url = Number(payload.code) === 200 ? mediaUrl(payload.url) : null;
-        if (url) return { type: 'playable', url, format, actualQuality: 'standard', headers: { Referer: 'https://www.kuwo.cn/' } };
+        if (!url || rejectedUrls.has(url)) continue;
+        const expected = track.durationMs;
+        if (host.media && expected > 15000) {
+          const actual = await host.media.durationMs(url).catch(() => null);
+          if (actual > 0 && actual < expected * 0.75 && expected - actual >= 15000) {
+            rejectedUrls.add(url);
+            continue;
+          }
+        }
+        return { type: 'playable', url, format, actualQuality: 'standard', headers: { Referer: 'https://www.kuwo.cn/' } };
       }
-      return { type: 'unavailable' };
+      return rejectedUrls.size ? { type: 'unavailable', reason: '酷我音乐只返回了短音频' } : { type: 'unavailable' };
     },
     async lyrics(track, host) {
       const id = songId(track.id);

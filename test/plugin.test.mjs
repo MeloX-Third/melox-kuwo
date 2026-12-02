@@ -34,3 +34,11 @@ test('lyrics preserves timestamps and skips invalid rows', async () => {
   const result = await plugin.lyrics({ id: '12' }, host);
   assert.deepEqual(Array.from(result.lines, line => line.timeMs), [0, 2500]);
 });
+
+test('duration metadata rejects a short stream before trying another format', async () => {
+  const host = mock(url => JSON.stringify({ code: 200, url: `https://sycdn.kuwo.cn/track.${url.searchParams.get('format')}` }));
+  host.media = { durationMs: async url => url.endsWith('.mp3') ? 30000 : 180000 };
+  const track = { id: '12', durationMs: 180000 };
+  assert.equal((await plugin.resolvePlayback(track, 'lossless', host)).format, 'aac');
+  assert.equal((await plugin.resolvePlayback(track, 'standard', host)).type, 'unavailable');
+});
