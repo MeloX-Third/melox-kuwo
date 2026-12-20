@@ -110,7 +110,85 @@
     return value.replace(/^https?:/i, 'https:');
   }
 
+  async function privateList(host, url, keys) {
+    if (!host.account) throw {code:'LOGIN_REQUIRED'};
+    const response=await host.http.request({url:url+'&uid={{auth.uid}}&loginUid={{auth.uid}}&loginSid={{var.sid}}&plat=ar&prod=kwplayer_ar',
+      headers:{Accept:'application/json'},credential:'active',bindings:[{name:'sid',op:'url_encode',input:'{{auth.loginSid}}'}]});
+    if ([401,403].includes(response.status)) throw {code:'LOGIN_REQUIRED'};
+    if (response.status===429) throw {code:'RATE_LIMITED'};
+    if (response.status!==200) throw {code:'NETWORK_REQUEST_FAILED'};
+    const root=parsePayload(response.body);
+    if ([401,403].includes(Number(root.code)) || root.result==='failed') throw {code:'LOGIN_REQUIRED'};
+    for (const parent of [root,root.data,root.result]) {
+      const rows=keys.map(k=>parent?.[k]).find(Array.isArray);
+      if (rows) return {rows,root};
+    }
+    throw {code:'NETWORK_REQUEST_FAILED'};
+  }
+  async function collections(host) {
+    const {rows,root}=await privateList(host,'https://nplserver.kuwo.cn/pl.svc?op=getlistbyuid&newver=3&bigid=1',['data','playlist','playlists','pl','list']);
+    const items=rows.map(row=>{
+      const id=songId(row?.id ?? row?.pid ?? row?.playlistid ?? row?.sourceid ?? row?.listid);
+      if (!id) return null;
+      const title=text(row.name ?? row.title ?? row.listname ?? row.playlistname).slice(0,512)||'酷我歌单';
+      const count=Number(row.songnum ?? row.songcount ?? row.count);
+      return {id,title,...(Number.isSafeInteger(count) && count>=0 && count<=2147483647 ? {trackCount:count} : {})};
+    }).filter(Boolean);
+    return {items,root};
+  }
+  const windowOf=(items,page,pageSize)=>({items:items.slice((page-1)*pageSize,page*pageSize),page,pageSize,total:items.length,hasMore:page*pageSize<items.length});
+  async function library(page,size,host) { return windowOf((await collections(host)).items,page,size); }
+  async function profile(host) {
+    if (!host.account) return null;
+    const {root}=await collections(host);
+    const id=songId(root.uid ?? root.userId ?? root.data?.uid ?? host.account.accountId);
+    if (!id || host.account.accountId && id!==host.account.accountId) throw {code:'LOGIN_REQUIRED'};
+    return {id,displayName:text(root.nickname ?? root.username).slice(0,120)||'酷我音乐用户'};
+  }
+  async function playlistDetail(id,page,pageSize,host) {
+    if (!songId(id)) throw {code:'NOT_FOUND'};
+    const summary=(await collections(host)).items.find(it=>it.id===id);
+    if (!summary) throw {code:'NOT_FOUND'};
+    const {rows,root}=await privateList(host,`https://mobilist.kuwo.cn/list.s?user={{auth.uid}}&type=songlist&id=${id}&pn=${page-1}&rn=${pageSize}&corp=kuwo&newver=3&hasmv=1&hasinner=1&apiv=0&isnew=2&newcate=1&isvip=0`,['musiclist','abslist','songlist','list','data']);
+    const items=rows.slice(0,pageSize).map(r=>r && mapTrack({...r,DC_TARGETID:r.rid??r.musicrid??r.DC_TARGETID??r.id,
+      NAME:r.name??r.songname??r.title??r.musicname??r.NAME,ARTIST:r.artist??r.artistname??r.singer??r.singername??r.ARTIST,
+      ALBUM:r.album??r.albumname??r.ALBUM,DURATION:r.duration??r.song_duration??r.DURATION})).filter(Boolean);
+    const total=Number(root.total??root.totalnum??root.songnum??root.total_song_num??summary.trackCount);
+    const known=Number.isSafeInteger(total)&&total>=0;
+    return {summary,tracks:{items,page,pageSize,...(known?{total}:{}),hasMore:rows.length>0&&(known?page*pageSize<total:rows.length===pageSize)}};
+  }
+
   globalThis.meloxPlugin = {
+    async uiPage(req) { if(req.entry!=='login') throw {code:'INVALID_ARGUMENT'}; return {title:'酷我音乐登录',template:'connection',controls:[{"id":"kuwoSms","type":"nativeSignIn","label":"用手机号验证","value":"kuwoSms"}]}; },
+    async uiAction() { throw {code:'UNSUPPORTED_OPERATION'}; },
+    async mediaOrder(requested,options) {
+      if(!Array.isArray(options)||!options.length||options.length>128) throw {code:'INVALID_ARGUMENT'};
+      const compare = (a,b) => Number(b.codec==='mp3')-Number(a.codec==='mp3');
+      return {keys:options.slice().sort(compare).map(o=>o.key)};
+    },
+    accountSummary:profile,
+    async authenticationStatus(host) {
+      if (!host.account) return {type:'signedOut'};
+      try { return {type:'signedIn',account:await profile(host)}; }
+      catch (error) {
+        if (error?.code==='LOGIN_REQUIRED') return {type:'expired',accountId:host.account.id};
+        throw error;
+      }
+    },
+    userPlaylists:library,
+    async savedAlbums() { throw {code:'UNSUPPORTED_OPERATION'}; },
+    async followedArtists() { throw {code:'UNSUPPORTED_OPERATION'}; },
+    playlists:library,playlistDetail,
+    async searchPlaylists(query,page,pageSize,host) {
+      const needle=query.trim().toLowerCase();
+      return windowOf((await collections(host)).items.filter(it=>it.title.toLowerCase().includes(needle)),page,pageSize);
+    },
+    async resolveDownload(item, quality, host) {
+      if (item?.availability === 'previewOnly' || item?.availability === 'unavailable') return { type: 'unavailable' };
+      const result = await globalThis.meloxPlugin.resolvePlayback(item, quality, host);
+      if (result.type === 'preview') return { type: 'unavailable', reason: '试听片段不能作为完整曲目保存' };
+      return result;
+    },
     async search(query, page, pageSize, host) {
       if (!query.trim()) return { items: [], page, pageSize, total: 0, hasMore: false };
       const size = Math.min(pageSize, 50);
