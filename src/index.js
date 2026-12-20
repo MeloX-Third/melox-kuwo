@@ -80,10 +80,10 @@
   }
 
   function mapTrack(row) {
-    const id = songId(row?.DC_TARGETID) ?? songId(row?.MUSICRID);
+    const id = collectionId(row?.DC_TARGETID) ?? collectionId(row?.MUSICRID);
     if (!id) return null;
     const album = text(row.ALBUM);
-    const albumId = songId(row.ALBUMID);
+    const albumId = collectionId(row.ALBUMID);
     const durationMs = Math.round(Number(row.DURATION) * 1000);
     const artists = text(row.ARTIST).split(/\s*[、/&,;；]\s*/).filter(Boolean).slice(0, 32);
     const artwork = text(row.web_albumpic_short);
@@ -125,37 +125,84 @@
     }
     throw {code:'NETWORK_REQUEST_FAILED'};
   }
+  const collectionId = value => {
+    const id = songId(value);
+    return id && (id.length < 19 || (id.length === 19 && id <= '9223372036854775807')) ? id : null;
+  };
+  const firstText = (...values) => values.map(text).find(Boolean);
+  const firstId = (...values) => values.map(collectionId).find(Boolean);
+  const knownCount = (value, max = Number.MAX_SAFE_INTEGER) => {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(value))) return undefined;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 && n <= max ? n : undefined;
+  };
+  function collectionArt(...candidates) {
+    for (const value of candidates) {
+      const raw = text(value);
+      if (!raw || raw.length > 2048) continue;
+      if (/^https?:\/\/img1\.kuwo\.cn\/[^\s\\#]+$/i.test(raw)) return raw.replace(/^http:/i, 'https:');
+      if (/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:jpg|jpeg|png|webp)$/i.test(raw)) return coverUrl(raw);
+    }
+    return undefined;
+  }
+
   async function collections(host) {
     const {rows,root}=await privateList(host,'https://nplserver.kuwo.cn/pl.svc?op=getlistbyuid&newver=3&bigid=1',['data','playlist','playlists','pl','list']);
+    const owners = [root.uid, root.userId, root.data?.uid, root.data?.userId].filter(value => value != null);
+    const expected = host.account.accountId;
+    const ownerIds = new Set(owners.map(collectionId));
+    if (ownerIds.has(null) || ownerIds.size > 1 || (expected && owners.length && !ownerIds.has(expected))) throw {code:'LOGIN_REQUIRED'};
     const items=rows.map(row=>{
-      const id=songId(row?.id ?? row?.pid ?? row?.playlistid ?? row?.sourceid ?? row?.listid);
+      const id=firstId(row?.id, row?.pid, row?.playlistid, row?.sourceid, row?.listid);
       if (!id) return null;
-      const title=text(row.name ?? row.title ?? row.listname ?? row.playlistname).slice(0,512)||'酷我歌单';
-      const count=Number(row.songnum ?? row.songcount ?? row.count);
-      return {id,title,...(Number.isSafeInteger(count) && count>=0 && count<=2147483647 ? {trackCount:count} : {})};
+      const title=(firstText(row.name, row.title, row.listname, row.playlistname) || '酷我歌单').slice(0,512);
+      const artworkUrl=collectionArt(row.pic, row.picurl, row.img, row.album_pic, row.logo);
+      const creatorName=firstText(row.username, row.creator, row.nickname);
+      const description=firstText(row.desc, row.description);
+      const trackCount=knownCount(row.songnum ?? row.songcount ?? row.count, 2147483647);
+      const playCount=knownCount(row.playnum ?? row.playcount ?? row.listennum);
+      return {id,title,...(artworkUrl ? {artworkUrl} : {}), ...(creatorName ? {creatorName:creatorName.slice(0, 512)} : {}),
+        ...(description ? {description:description.slice(0, 4096)} : {}),
+        ...(trackCount !== undefined ? {trackCount} : {}), ...(playCount !== undefined ? {playCount} : {})};
     }).filter(Boolean);
-    return {items,root};
+    return {items,root,owner:owners.length ? ownerIds.values().next().value : undefined};
   }
   const windowOf=(items,page,pageSize)=>({items:items.slice((page-1)*pageSize,page*pageSize),page,pageSize,total:items.length,hasMore:page*pageSize<items.length});
   async function library(page,size,host) { return windowOf((await collections(host)).items,page,size); }
   async function profile(host) {
     if (!host.account) return null;
-    const {root}=await collections(host);
-    const id=songId(root.uid ?? root.userId ?? root.data?.uid ?? host.account.accountId);
-    if (!id || host.account.accountId && id!==host.account.accountId) throw {code:'LOGIN_REQUIRED'};
-    return {id,displayName:text(root.nickname ?? root.username).slice(0,120)||'酷我音乐用户'};
+    const {root,owner}=await collections(host);
+    const id=owner ?? collectionId(host.account.accountId);
+    if (!id) throw {code:'LOGIN_REQUIRED'};
+    return {id,displayName:text(root.nickname ?? root.username ?? root.data?.nickname ?? root.data?.username).slice(0,120)||'酷我音乐用户'};
   }
   async function playlistDetail(id,page,pageSize,host) {
-    if (!songId(id)) throw {code:'NOT_FOUND'};
-    const summary=(await collections(host)).items.find(it=>it.id===id);
-    if (!summary) throw {code:'NOT_FOUND'};
+    if (typeof id !== 'string' || collectionId(id) !== id) throw {code:'NOT_FOUND'};
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 ||
+        (page - 1) * pageSize > 2147483647) throw {code:'INVALID_ARGUMENT'};
+    const matches=(await collections(host)).items.filter(it=>it.id===id);
+    if (matches.length !== 1) throw {code: matches.length ? 'CONFLICT' : 'NOT_FOUND'};
+    const summary=matches[0];
     const {rows,root}=await privateList(host,`https://mobilist.kuwo.cn/list.s?user={{auth.uid}}&type=songlist&id=${id}&pn=${page-1}&rn=${pageSize}&corp=kuwo&newver=3&hasmv=1&hasinner=1&apiv=0&isnew=2&newcate=1&isvip=0`,['musiclist','abslist','songlist','list','data']);
-    const items=rows.slice(0,pageSize).map(r=>r && mapTrack({...r,DC_TARGETID:r.rid??r.musicrid??r.DC_TARGETID??r.id,
-      NAME:r.name??r.songname??r.title??r.musicname??r.NAME,ARTIST:r.artist??r.artistname??r.singer??r.singername??r.ARTIST,
-      ALBUM:r.album??r.albumname??r.ALBUM,DURATION:r.duration??r.song_duration??r.DURATION})).filter(Boolean);
-    const total=Number(root.total??root.totalnum??root.songnum??root.total_song_num??summary.trackCount);
-    const known=Number.isSafeInteger(total)&&total>=0;
-    return {summary,tracks:{items,page,pageSize,...(known?{total}:{}),hasMore:rows.length>0&&(known?page*pageSize<total:rows.length===pageSize)}};
+    const returned=[root.playlistid, root.pid, root.data?.playlistid, root.data?.pid].filter(value => value != null);
+    if (returned.some(value => collectionId(value)!==id) || rows.length>pageSize) throw {code:'CONFLICT'};
+    const items=rows.map(r=>{
+      if (!r || typeof r !== 'object') return null;
+      const rid=firstId(r.rid,r.musicrid,r.DC_TARGETID,r.id,r.MUSICRID);
+      if (!rid) return null;
+      const track=mapTrack({...r,DC_TARGETID:rid,NAME:firstText(r.name,r.songname,r.title,r.musicname,r.NAME),
+        ARTIST:firstText(r.artist,r.artistname,r.singer,r.singername,r.ARTIST), ALBUM:firstText(r.album,r.albumname,r.ALBUM),
+        DURATION:r.duration??r.song_duration??r.DURATION});
+      const artworkUrl=collectionArt(r.albumpic,r.album_pic,r.pic,r.picurl,r.web_albumpic_short);
+      return {...track, artworkUrl, ...(track.album ? {album:{...track.album, artworkUrl}} : {})};
+    }).filter(Boolean);
+    if (items.length!==rows.length) throw {code:'CONFLICT'};
+    const rawTotal=root.total??root.totalnum??root.songnum??root.total_song_num??root.data?.total??root.data?.totalnum??summary.trackCount;
+    const total=knownCount(rawTotal);
+    if (rawTotal != null && total === undefined) throw {code:'CONFLICT'};
+    const offset=(page-1)*pageSize;
+    if (total !== undefined && rows.length !== Math.max(0, Math.min(pageSize,total-offset))) throw {code:'CONFLICT'};
+    return {summary,tracks:{items,page,pageSize,...(total!==undefined?{total}:{}),hasMore:total!==undefined?offset+pageSize<total:rows.length===pageSize}};
   }
 
   globalThis.meloxPlugin = {
@@ -190,17 +237,40 @@
       return result;
     },
     async search(query, page, pageSize, host) {
-      if (!query.trim()) return { items: [], page, pageSize, total: 0, hasMore: false };
-      const size = Math.min(pageSize, 50);
-      const payload = await request(host, searchOrigin, '/r.s', {
-        ft: 'music', itemset: 'web_2013', client: 'kt', vipver: '1', pn: page - 1,
-        rn: size, encoding: 'utf8', all: query.trim(), rformat: 'json',
-      });
-      const rows = Array.isArray(payload.abslist) ? payload.abslist : [];
-      const total = Number(payload.TOTAL ?? payload.HIT);
-      const knownTotal = Number.isSafeInteger(total) && total >= 0;
-      return { items: rows.slice(0, size).map(mapTrack).filter(Boolean), page, pageSize,
-        ...(knownTotal ? { total } : {}), hasMore: knownTotal ? page * size < total : rows.length >= size };
+      if (!Number.isInteger(page) || page < 1 || page > 2147483647 || !Number.isInteger(pageSize) ||
+          pageSize < 1 || pageSize > 100) throw { code: 'INVALID_ARGUMENT' };
+      const keyword = query.trim();
+      if (!keyword) return { items: [], page, pageSize, total: 0, hasMore: false };
+      const width = Math.min(pageSize, 50);
+      const start = (page - 1) * pageSize;
+      const end = start + pageSize;
+      const last = Math.floor((end - 1) / width);
+      if (last >= 2147483647) throw { code: 'INVALID_ARGUMENT' };
+      const items = [];
+      let total;
+      let hasMore = false;
+      for (let wire = Math.floor(start / width); wire <= last; wire++) {
+        const payload = await request(host, searchOrigin, '/r.s', {
+          ft: 'music', itemset: 'web_2013', client: 'kt', vipver: '1', pn: wire,
+          rn: width, encoding: 'utf8', all: keyword, rformat: 'json',
+        });
+        const count = knownCount(payload?.TOTAL) ?? knownCount(payload?.HIT);
+        const offset = wire * width;
+        const rows = payload?.abslist ?? (count !== undefined && count <= offset ? [] : null);
+        if (!Array.isArray(rows) || rows.length > width || (count !== undefined && total !== undefined && count !== total)) {
+          throw { code: 'CONFLICT' };
+        }
+        total ??= count;
+        if (total !== undefined && ((wire !== Math.floor(start / width) && total < offset) ||
+            rows.length !== Math.max(0, Math.min(width, total - offset)))) throw { code: 'CONFLICT' };
+        const mapped = rows.map(mapTrack);
+        if (mapped.some(row => row === null)) throw { code: 'CONFLICT' };
+        items.push(...mapped.slice(Math.max(0, start - offset), Math.min(width, end - offset)));
+        const upstreamMore = total !== undefined ? offset + width < total : rows.length === width;
+        hasMore = upstreamMore || offset + rows.length > end;
+        if (!upstreamMore) break;
+      }
+      return { items, page, pageSize, ...(total !== undefined ? { total } : {}), hasMore };
     },
     async resolvePlayback(track, quality, host) {
       const id = songId(track.id);

@@ -12,7 +12,7 @@ test('legacy search preserves identity, paging and punctuation', async () => {
   const host = mock(url => {
     assert.equal(url.searchParams.get('pn'), '1');
     assert.equal(url.searchParams.get('all'), '测试 & 歌曲');
-    return `{'TOTAL':'6','abslist':[{'MUSICRID':'MUSIC_12','NAME':'A &apos; "B"','DURATION':'3','ARTIST':'甲、乙'}]}`;
+    return `{'TOTAL':'6','abslist':[{'MUSICRID':'MUSIC_12','NAME':'A &apos; "B"','DURATION':'3','ARTIST':'甲、乙'},{'MUSICRID':'MUSIC_13'}]}`;
   });
   const result = await plugin.search('测试 & 歌曲', 2, 2, host);
   assert.equal(result.items[0].id, '12');
@@ -53,4 +53,41 @@ test('search retains album identity and the best advertised bitrate', async () =
   assert.equal(result.items[0].bestBitrate, 1000000);
   assert.equal(result.items[1].bestQuality, 'high');
   assert.equal(result.items[1].bestBitrate, 320000);
+});
+
+
+test('wide anonymous search keeps absolute offsets, duplicate rows and remaining tail', async () => {
+  const source = Array.from({ length: 190 }, (_, i) => ({ MUSICRID: `MUSIC_${i === 62 ? 62 : i + 1}` }));
+  const windows = [];
+  const host = { account: { accountId: '99' }, http: { request: async input => {
+    assert.equal(input.credential, undefined);
+    assert.equal(input.headers.Cookie, undefined);
+    const url = new URL(input.url);
+    assert.equal(url.origin, 'https://search.kuwo.cn');
+    const p = Number(url.searchParams.get('pn'));
+    const n = Number(url.searchParams.get('rn'));
+    windows.push([p, n]);
+    return { status: 200, body: JSON.stringify({ TOTAL: '190', abslist: source.slice(p * n, (p + 1) * n) }) };
+  } } };
+  const page = await plugin.search('test', 2, 61, host);
+  assert.deepEqual(windows, [[1, 50], [2, 50]]);
+  assert.deepEqual(Array.from(page.items, it => it.id), source.slice(61, 122).map(it => it.MUSICRID.slice(6)));
+  assert.equal(page.hasMore, true);
+  assert.equal(page.pageSize, 61);
+  const tail = await plugin.search('test', 4, 61, host);
+  assert.equal(tail.items.length, 7);
+  assert.equal(tail.hasMore, false);
+});
+
+test('wide search does not splice a sparse or changed window, or retry rate limits', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({ MUSICRID: `MUSIC_${i + 1}` }));
+  await assert.rejects(plugin.search('test', 1, 61, mock(url => JSON.stringify({
+    TOTAL: url.searchParams.get('pn') === '0' ? '130' : '131', abslist: rows,
+  }))), { code: 'CONFLICT' });
+  await assert.rejects(plugin.search('test', 1, 61, mock(() => JSON.stringify({ TOTAL: '130', abslist: rows.slice(0, 49) }))),
+    { code: 'CONFLICT' });
+  let calls = 0;
+  const limited = { http: { request: async () => { calls++; return { status: 429 }; } } };
+  await assert.rejects(plugin.search('test', 1, 61, limited), { code: 'RATE_LIMITED' });
+  assert.equal(calls, 1);
 });
