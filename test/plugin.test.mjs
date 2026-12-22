@@ -100,3 +100,19 @@ test('malformed primary bitrate falls back to the numeric br alias', async () =>
   assert.equal(result.items[0].bestQuality, 'high');
   assert.equal(result.items[0].bestBitrate, 320000);
 });
+
+
+test('search pagination distinguishes missing totals from an explicit zero', async () => {
+  const row = { MUSICRID: 'MUSIC_12', NAME: 'Song' };
+  for (const [counts, total, hasMore, rows] of [
+    [{ TOTAL: '', HIT: '3' }, 3, true, [row]],
+    [{ TOTAL: 'bad', HIT: '1' }, 1, false, [row]],
+    [{ TOTAL: '0', HIT: '9' }, 0, false, []],
+    [{ TOTAL: false, HIT: null }, undefined, true, [row]],
+    [{ TOTAL: '9007199254740993' }, undefined, true, [row]],
+  ]) {
+    const page = await plugin.search('query', 1, 1, mock(() => JSON.stringify({ ...counts, abslist: rows })));
+    assert.equal(page.total, total);
+    assert.equal(page.hasMore, hasMore);
+  }
+});
