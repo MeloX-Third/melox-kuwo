@@ -72,7 +72,10 @@
         return colon > 0 ? [[field.slice(0, colon).trim().toLowerCase(), field.slice(colon + 1).trim()]] : [];
       }));
       if (fields.bitrate || fields.br || /flac|lossless/i.test(fields.format ?? '')) {
-        consider(fields.format ?? '', fields.bitrate || fields.br);
+        const primary = (fields.bitrate ?? '').trim();
+        const parsed = /^[+-]?\d+$/.test(primary) ? Number(primary) : NaN;
+        const usable = Number.isInteger(parsed) && parsed >= -2147483648 && parsed <= 2147483647;
+        consider(fields.format ?? '', usable ? parsed : fields.br);
       }
     }
     if (!best) consider(text(row.FORMAT), Number(row.BITRATE) > 0 ? row.BITRATE : row.bitrate);

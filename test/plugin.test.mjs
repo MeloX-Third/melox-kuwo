@@ -91,3 +91,12 @@ test('wide search does not splice a sparse or changed window, or retry rate limi
   await assert.rejects(plugin.search('test', 1, 61, limited), { code: 'RATE_LIMITED' });
   assert.equal(calls, 1);
 });
+
+
+test('malformed primary bitrate falls back to the numeric br alias', async () => {
+  const result = await plugin.search('aliases', 1, 5, mock(() => JSON.stringify({ TOTAL: '1', abslist: [
+    { MUSICRID: 'MUSIC_12', N_MINFO: 'bitrate:unknown,br:320,format:mp3' },
+  ] })));
+  assert.equal(result.items[0].bestQuality, 'high');
+  assert.equal(result.items[0].bestBitrate, 320000);
+});
