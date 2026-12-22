@@ -113,14 +113,15 @@
     return value.replace(/^https?:/i, 'https:');
   }
 
-  async function privateList(host, url, keys) {
-    if (!host.account) throw {code:'LOGIN_REQUIRED'};
-    const response=await host.http.request({url:url+'&uid={{auth.uid}}&loginUid={{auth.uid}}&loginSid={{var.sid}}&plat=ar&prod=kwplayer_ar',
-      headers:{Accept:'application/json'},credential:'active',bindings:[{name:'sid',op:'url_encode',input:'{{auth.loginSid}}'}]});
+  async function privateList(host, operation, args, keys) {
+    if (!host.account || !collectionId(host.account.accountId)) throw {code:'LOGIN_REQUIRED'};
+    if (typeof host.catalogRead !== 'function') throw {code:'PERMISSION_DENIED'};
+    const response = await host.catalogRead(operation, args);
     if ([401,403].includes(response.status)) throw {code:'LOGIN_REQUIRED'};
     if (response.status===429) throw {code:'RATE_LIMITED'};
     if (response.status!==200) throw {code:'NETWORK_REQUEST_FAILED'};
-    const root=parsePayload(response.body);
+    const root=response.data;
+    if (!root || typeof root !== 'object') throw {code:'CONFLICT'};
     if ([401,403].includes(Number(root.code)) || root.result==='failed') throw {code:'LOGIN_REQUIRED'};
     for (const parent of [root,root.data,root.result]) {
       const rows=keys.map(k=>parent?.[k]).find(Array.isArray);
@@ -150,7 +151,7 @@
   }
 
   async function collections(host) {
-    const {rows,root}=await privateList(host,'https://nplserver.kuwo.cn/pl.svc?op=getlistbyuid&newver=3&bigid=1',['data','playlist','playlists','pl','list']);
+    const {rows,root}=await privateList(host,'playlist.collections',{},['data','playlist','playlists','pl','list']);
     const owners = [root.uid, root.userId, root.data?.uid, root.data?.userId].filter(value => value != null);
     const expected = host.account.accountId;
     const ownerIds = new Set(owners.map(collectionId));
@@ -186,7 +187,7 @@
     const matches=(await collections(host)).items.filter(it=>it.id===id);
     if (matches.length !== 1) throw {code: matches.length ? 'CONFLICT' : 'NOT_FOUND'};
     const summary=matches[0];
-    const {rows,root}=await privateList(host,`https://mobilist.kuwo.cn/list.s?user={{auth.uid}}&type=songlist&id=${id}&pn=${page-1}&rn=${pageSize}&corp=kuwo&newver=3&hasmv=1&hasinner=1&apiv=0&isnew=2&newcate=1&isvip=0`,['musiclist','abslist','songlist','list','data']);
+    const {rows,root}=await privateList(host,'playlist.tracks',{id,page,pageSize},['musiclist','abslist','songlist','list','data']);
     const returned=[root.playlistid, root.pid, root.data?.playlistid, root.data?.pid].filter(value => value != null);
     if (returned.some(value => collectionId(value)!==id) || rows.length>pageSize) throw {code:'CONFLICT'};
     const items=rows.map(r=>{

@@ -1,0 +1,76 @@
+{
+  "status": "DRAFT_NOT_A_RUNTIME_MANIFEST",
+  "identity": "require current slot linked to verified provider uid; pin account generation across invocation",
+  "response": "{status, data}: data is an operation-specific allowlisted JSON projection only, never response text, headers, cookies, credentials or generic JSON. Transport maps upstream errors to typed failures before projection.",
+  "restrictions": [
+    "no generic credential egress",
+    "strip token, sid, cookie echoes",
+    "reject redirects",
+    "require matching parent operation and exact args"
+  ],
+  "operations": {
+    "playlist.collections": {
+      "entries": [
+        "accountSummary",
+        "authenticationStatus",
+        "userPlaylists",
+        "playlists",
+        "searchPlaylists",
+        "playlistDetail"
+      ],
+      "method": "GET",
+      "url": "https://nplserver.kuwo.cn/pl.svc",
+      "query": {
+        "op": "getlistbyuid",
+        "newver": 3,
+        "bigid": 1
+      },
+      "args": []
+    },
+    "playlist.tracks": {
+      "entries": [
+        "playlistDetail"
+      ],
+      "method": "GET",
+      "url": "https://mobilist.kuwo.cn/list.s",
+      "args": [
+        "id",
+        "page",
+        "pageSize"
+      ],
+      "query": {
+        "user": "@linked.uid",
+        "type": "songlist",
+        "id": "$id",
+        "pn": "$page-1",
+        "rn": "$pageSize",
+        "corp": "kuwo",
+        "newver": 3,
+        "hasmv": 1,
+        "hasinner": 1,
+        "apiv": 0,
+        "isnew": 2,
+        "newcate": 1,
+        "isvip": 0
+      }
+    }
+  },
+  "commonQuery": {
+    "uid": "@linked.uid",
+    "loginUid": "@linked.uid",
+    "loginSid": "@bound.sid",
+    "plat": "ar",
+    "prod": "kwplayer_ar"
+  },
+  "projection": {
+    "playlist.collections": [
+      "uid",
+      "playlist[].{id,name,pic,nickname,description,playnum,songnum}"
+    ],
+    "playlist.tracks": [
+      "pid",
+      "total",
+      "musiclist[].{rid,name,artist,album,duration,albumpic,pic}"
+    ]
+  }
+}
